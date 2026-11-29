@@ -3,3 +3,21 @@
 local.properties
 *.jks
 *.keystore
+
+# Private signing material, local records and generated packages
+*.p12
+*.pem
+*.key
+*.sfb
+*.db
+*.db-*
+*.sqlite*
+strategic-fitness-history*.json
+strategic-fitness-backup*
+.env
+.env.*
+keystore.properties
+*.apk
+*.aab
+__pycache__/
+.kotlin/
