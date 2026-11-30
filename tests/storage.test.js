@@ -125,3 +125,61 @@ test('file bridge isolates device timers and rejects malformed or cancelled impo
   await assert.rejects(f.store.backup('x'), /12 to 256/);
   assert.equal(f.db.state, null);
 });
+
+test('older history-only backups and prototype numbers survive conversion and subsequent saves', async () => {
+  const outlier = { ...sample, end: 14000, sets: { '0-0': { exercise: 'Single-leg leg press', w: 6000, r: 2.5 } } };
+  const f = fixture({ history: JSON.stringify([outlier]),
+    wellness: JSON.stringify([{ date: '2024-03-01', fatigue: 2.5, protein: 1010 }]) });
+  const state = f.store.load();
+  assert.equal(state.wellness[0].fatigue, 2.5);
+  assert.equal(state.history[0].sets['0-0'].w, 6000);
+  f.store.save(state);
+  assert.equal(f.store.load().history[0].sets['0-0'].r, 2.5);
+  f.result.value = JSON.stringify({ version: 1, history: [outlier] });
+  assert.equal((await f.store.readLegacy()).history[0].sets['0-0'].legacyMeasurement, true);
+});
+
+test('an unreadable prototype key can be recovered byte-for-byte before other records migrate', async () => {
+  const f = fixture({ active: '{damaged', history: JSON.stringify([{ ...sample, end: 12000 }]),
+    wellness: JSON.stringify([{ date: '2024-02-29', sleep: 7 }]) });
+  assert.throws(() => f.store.load());
+  assert.equal(f.store.hasLegacyRecovery(), true);
+  assert.throws(() => f.store.continueAfterLegacyRecovery(), /Save the original/);
+  const picker = f.native.pick;
+  let exported;
+  f.native.pick = (...args) => {
+    assert.equal(args[0], 'recovery');
+    exported = JSON.parse(args[1]);
+    return picker(...args);
+  };
+  f.result.ok = false;
+  await assert.rejects(f.store.exportLegacyRecovery());
+  assert.throws(() => f.store.continueAfterLegacyRecovery(), /Save the original/);
+  f.result.ok = true;
+  await f.store.exportLegacyRecovery();
+  assert.equal(exported.entries.active, '{damaged');
+  assert.equal(exported.entries.history, f.disk.get('history'));
+  const before = f.disk.get('active');
+  f.disk.set('active', 'updated');
+  assert.throws(() => f.store.continueAfterLegacyRecovery(), /changed/);
+  assert.ok(f.disk.has('active'));
+  f.disk.set('active', before);
+  f.store.continueAfterLegacyRecovery();
+  assert.equal(f.disk.size, 0);
+  assert.equal(f.store.hasLegacyRecovery(), false);
+  assert.equal(f.store.load().history.length, 1);
+  assert.equal(f.store.load().wellness[0].sleep, 7);
+  exported.entries.active = 'null'; // A repaired private copy can be imported again.
+  f.native.pick = picker;
+  f.result.value = JSON.stringify(exported);
+  assert.equal((await f.store.readLegacy()).history.length, 1);
+});
+
+test('unreadable encrypted data cannot be bypassed through the prototype recovery action', () => {
+  const f = fixture({ active: '{damaged' });
+  f.native.read = () => '{"ok":false,"error":"Authentication failed"}';
+  assert.throws(() => f.store.load(), /Authentication failed/);
+  assert.equal(f.store.hasLegacyRecovery(), false);
+  assert.throws(() => f.store.continueAfterLegacyRecovery());
+  assert.ok(f.disk.has('active'));
+});

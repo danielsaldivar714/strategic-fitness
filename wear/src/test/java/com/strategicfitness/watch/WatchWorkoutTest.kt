@@ -34,6 +34,10 @@ class WatchWorkoutTest {
         val active = WatchWorkout.start(plan(), now)
         assertEquals(0L, WatchWorkout.remaining(active, now.copy(boot = 2)))
         assertEquals(0L, WatchWorkout.remaining(active, now.copy(elapsed = 1)))
+        WatchWorkout.saveSet(active, 0, 0, 40.0, 6, now.copy(elapsed = now.elapsed + 300_000))
+        val ended = WatchWorkout.finish(active, now.copy(boot = 2, elapsed = 500))
+        assertEquals(now.wall + 300_000, ended.getLong("end"))
+        assertEquals(1, ended.getJSONObject("sets").length())
     }
 
     @Test fun persistedDraftAndRetryKeepSameIdentity() {

@@ -89,7 +89,8 @@ test('monotonic clock survives process restarts and same-boot wall clock changes
   const wall = 2 * hour;
   const active = Training.start('C', Training.plans, wall);
   elapsed += 20 * 60000;
-  const resting = Training.rest(active, 90, wall - 5 * 60000);
+  const recorded = Training.saveSet(active, 0, 0, 90, 8, wall - 5 * 60000);
+  const resting = Training.rest(recorded, 90, wall - 5 * 60000);
   const resumed = Training.normalizeSession(clone(resting), Training.plans, false);
   assert.equal(Training.remaining(resumed, wall - hour), 40 * 60000);
   elapsed += 1000;
@@ -98,8 +99,13 @@ test('monotonic clock survives process restarts and same-boot wall clock changes
   assert.throws(() => Training.saveSet(resumed, 0, 0, 1, 1, wall - hour));
   assert.equal(Training.finish(resumed, wall - hour).end, wall + hour);
   boot++;
+  assert.equal(Training.remaining(resumed, wall + 5 * 60000), 0);
+  assert.throws(() => Training.saveSet(resumed, 0, 0, 1, 1, wall + 5 * 60000));
   assert.equal(Training.remaining(resumed, wall - hour), 0);
   assert.equal(Training.remaining(resumed, wall + 2 * hour), 0);
+  const recovered = Training.finish(resumed, wall + 5 * 60000);
+  assert.deepEqual(recovered.sets, recorded.sets);
+  assert.equal(recovered.end - recovered.start, 20 * 60000);
 });
 
 test('legacy sessions retain set data and cap runaway timers; bad input fails validation', () => {

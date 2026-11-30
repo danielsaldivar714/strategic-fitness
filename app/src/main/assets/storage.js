@@ -13,14 +13,15 @@
   let revision = null;
   let pending = null;
   let nextRequest = 0;
+  let recovery = null;
 
   function fail(message) {
     throw new Error(message);
   }
 
-  function parse(text) {
-    if (typeof text !== 'string' || text.length === 0 || text.length > maxBytes) {
-      fail('The file is empty or exceeds the 8 MiB limit.');
+  function parse(text, limit = maxBytes) {
+    if (typeof text !== 'string' || text.length === 0 || text.length > limit) {
+      fail('The file is empty or exceeds its size limit.');
     }
     try {
       return JSON.parse(text);
@@ -35,7 +36,7 @@
     return data;
   }
 
-  function wellnessRow(row) {
+  function wellnessRow(row, migrating = false) {
     if (!row || typeof row !== 'object' || typeof row.date !== 'string') fail('Invalid wellness log.');
     const match = /^(\d{4})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2}))?$/.exec(row.date);
     if (!match || !Number.isFinite(Date.parse(row.date))) fail('Invalid wellness date.');
@@ -46,7 +47,15 @@
       const value = row[field];
       if (value == null) continue;
       if (!Number.isFinite(value) || value < min || value > max || (wholeNumbers.has(field) && !Number.isInteger(value))) {
-        fail('Invalid wellness value for ' + field + '.');
+        // The prototype permitted fractional fatigue and unrestricted weight/nutrition inputs.
+        // Preserve those measurements exactly; new entries still follow the current form limits.
+        const legacyField = ['fatigue', 'weight', 'protein', 'calories'].includes(field);
+        if ((migrating !== true && row.legacyMeasurement !== true) || !legacyField ||
+            !Number.isFinite(value) || Math.abs(value) > 1e9 ||
+            (field === 'fatigue' && (value < 1 || value > 5))) {
+          fail('Invalid wellness value for ' + field + '.');
+        }
+        result.legacyMeasurement = true;
       }
       result[field] = value;
     }
@@ -61,9 +70,20 @@
       fail('Invalid workout database.');
     }
     const plans = root.Training.validatePlans(state.plans);
-    const history = state.history.map(item => root.Training.normalizeSession(item, plans, true));
+    // Prototype history records omit the prescription snapshot. Account for its expansion
+    // incrementally before a compact legacy file can allocate thousands of full schedules.
+    const encoder = new TextEncoder();
+    let expandedBytes = 0;
+    const history = state.history.map(item => {
+      const session = root.Training.normalizeSession(item, plans, true);
+      if (item.exercises == null) {
+        expandedBytes += encoder.encode(JSON.stringify(session)).length;
+        if (expandedBytes > maxBytes) fail('Expanded prototype history exceeds the database limit.');
+      }
+      return session;
+    });
     const active = state.active === null ? null : root.Training.normalizeSession(state.active, plans, false);
-    const wellness = state.wellness.map(wellnessRow);
+    const wellness = state.wellness.map(row => wellnessRow(row));
     return { version: 2, days: state.days, plans, history, active, wellness };
   }
 
@@ -74,21 +94,35 @@
   function fromLegacy(old) {
     if (!old || old.version !== 1 || !Array.isArray(old.history)) fail('Expected a Strategic Fitness version 1 backup.');
     // v1 wrote history and cleared its draft in two operations; reconcile interrupted finishes.
+    const logs = old.wellness ?? [];
+    if (!Array.isArray(logs) || logs.length > 20000) fail('Invalid prototype wellness list.');
     return merge(empty(), { ...empty(), history: old.history, active: old.active ?? null,
-      plans: old.plans ?? root.Training.plans, wellness: old.wellness ?? [] });
+      plans: old.plans ?? root.Training.plans, wellness: logs.map(row => wellnessRow(row, true)) });
   }
 
   function readLegacyKeys() {
-    const legacy = { version: 1, history: [] };
-    let found = false;
+    const raw = {};
     for (const key of legacyKeys) {
-      const raw = root.localStorage.getItem(key);
-      if (raw !== null) {
-        legacy[key] = parse(raw);
-        found = true;
-      }
+      const text = root.localStorage.getItem(key);
+      if (text !== null) raw[key] = text;
     }
-    return found ? fromLegacy(legacy) : null;
+    return Object.keys(raw).length ? raw : null;
+  }
+
+  function parseLegacyKeys(raw) {
+    const legacy = { version: 1, history: [] };
+    for (const key of Object.keys(raw)) legacy[key] = parse(raw[key]);
+    return legacy;
+  }
+
+  function verifiedMigration(state, current) {
+    const next = write(state, current);
+    const verified = nativeResult(root.NativeStore.read());
+    if (verified.revision !== next || verified.state !== encode(state)) {
+      fail('Migration could not be verified. The original data is still on this device.');
+    }
+    for (const key of legacyKeys) root.localStorage.removeItem(key);
+    return next;
   }
 
   function encode(state) {
@@ -107,22 +141,25 @@
 
   function load() {
     revision = null;
+    recovery = null;
     const db = nativeResult(root.NativeStore.read());
     if (!Number.isSafeInteger(db.revision) || db.revision < 0 || (db.revision === 0) !== (db.state === null)) {
       fail('Invalid device storage metadata.');
     }
     let state = db.state === null ? normalize(empty()) : normalize(parse(db.state));
     let current = db.revision;
-    const legacy = readLegacyKeys();
-    if (legacy) {
+    const raw = readLegacyKeys();
+    if (raw) {
       // A process kill between commit and cleanup retries the same additive migration.
-      state = db.state === null ? legacy : merge(state, legacy);
-      current = write(state, current);
-      const verified = nativeResult(root.NativeStore.read());
-      if (verified.revision !== current || verified.state !== encode(state)) {
-        fail('Migration could not be verified. The original data is still on this device.');
+      try {
+        const legacy = fromLegacy(parseLegacyKeys(raw));
+        state = db.state === null ? legacy : merge(state, legacy);
+        encode(state);
+      } catch (error) {
+        recovery = { raw, db, saved: false };
+        throw error;
       }
-      for (const key of legacyKeys) root.localStorage.removeItem(key);
+      current = verifiedMigration(state, current);
     }
     revision = current;
     return state;
@@ -238,10 +275,89 @@
     return transfer('backup', encode(snapshot), password);
   }
 
+  async function exportLegacyRecovery() {
+    const item = recovery;
+    if (!item) fail('No prototype recovery data is available.');
+    // Keep the exact source strings even if a damaged value cannot be parsed as JSON.
+    const text = JSON.stringify({ format: 'strategic-fitness-legacy-recovery', version: 1, entries: item.raw });
+    await transfer('recovery', text);
+    item.saved = true;
+  }
+
+  // Called only after the lossless original has been written and read back. Recover
+  // distinct compatible entries even when another record, or a different key, is damaged.
+  function salvageLegacy(base, raw) {
+    const state = { ...base, history: base.history.slice(), wellness: base.wellness.slice() };
+    const starts = new Set(state.history.map(item => item.start));
+    const dates = new Set(state.wellness.map(item => item.date));
+    const encoder = new TextEncoder();
+    let available = maxBytes - encoder.encode(encode(base)).length;
+    function fits(item) {
+      const cost = encoder.encode(JSON.stringify(item)).length + 1;
+      if (cost > available) return false;
+      available -= cost;
+      return true;
+    }
+    function values(key) {
+      if (!raw[key]) return [];
+      try {
+        const list = parse(raw[key]);
+        return Array.isArray(list) ? list : [];
+      } catch { return []; }
+    }
+    for (const item of values('history')) {
+      if (available < 100 || state.history.length >= 20000) break;
+      try {
+        const session = root.Training.normalizeSession(item, root.Training.plans, true);
+        if (!starts.has(session.start) && state.active?.start !== session.start && fits(session)) {
+          state.history.push(session);
+          starts.add(session.start);
+        }
+      } catch { /* Retained in the recovery file. */ }
+    }
+    for (const item of values('wellness')) {
+      if (available < 15 || state.wellness.length >= 20000) break;
+      try {
+        const row = wellnessRow(item, true);
+        if (!dates.has(row.date) && fits(row)) {
+          state.wellness.push(row);
+          dates.add(row.date);
+        }
+      } catch { /* Retained in the recovery file. */ }
+    }
+    if (!state.active && raw.active) {
+      try {
+        const draft = root.Training.normalizeSession(parse(raw.active), root.Training.plans, false);
+        if (!starts.has(draft.start) && fits(draft)) state.active = draft;
+      } catch { /* Retained in the recovery file. */ }
+    }
+    return state;
+  }
+
+  async function readLegacy() {
+    const doc = parse(await transfer('legacy'), 32 * 1024 * 1024);
+    if (doc?.format === 'strategic-fitness-legacy-recovery') {
+      if (doc.version !== 1 || !doc.entries || typeof doc.entries !== 'object' ||
+          !Object.keys(doc.entries).every(key => legacyKeys.includes(key))) fail('Invalid prototype recovery file.');
+      return fromLegacy(parseLegacyKeys(doc.entries));
+    }
+    return fromLegacy(doc);
+  }
+
+  function continueAfterLegacyRecovery() {
+    const item = recovery;
+    if (!item || !item.saved) fail('Save the original recovery file first.');
+    if (JSON.stringify(readLegacyKeys()) !== JSON.stringify(item.raw)) fail('Prototype data changed. Reopen the app and save another recovery file.');
+    const state = item.db.state === null ? normalize(empty()) : normalize(parse(item.db.state));
+    revision = verifiedMigration(salvageLegacy(state, item.raw), item.db.revision);
+    recovery = null;
+  }
+
   root.FitnessStore = Object.freeze({
     load, save, merge, backup, readBackup, documentResult,
+    hasLegacyRecovery: () => recovery !== null, exportLegacyRecovery, continueAfterLegacyRecovery,
     exportHistory: text => transfer('history', text),
     readPlan: () => transfer('plan'),
-    readLegacy: async () => fromLegacy(parse(await transfer('legacy')))
+    readLegacy
   });
 })();

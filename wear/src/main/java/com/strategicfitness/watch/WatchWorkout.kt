@@ -11,7 +11,7 @@ internal object WatchWorkout {
     fun start(plan: JSONObject, now: WatchTime): JSONObject =
         JSONObject(WearProtocol.plan(plan).toString()).put("id", UUID.randomUUID().toString())
             .put("start", now.wall).put("boot", now.boot).put("origin", now.elapsed)
-            .put("sets", JSONObject()).put("restUntil", 0L)
+            .put("sets", JSONObject()).put("restUntil", 0L).put("lastConfirmed", 0L)
 
     fun elapsed(active: JSONObject, now: WatchTime): Long {
         val sinceStart = now.elapsed - active.getLong("origin")
@@ -24,7 +24,7 @@ internal object WatchWorkout {
     fun rest(active: JSONObject, now: WatchTime) {
         val left = remaining(active, now)
         require(left > 0)
-        active.put("restUntil", now.elapsed + minOf(left, 90_000L))
+        active.put("restUntil", now.elapsed + minOf(left, 90_000L)).put("lastConfirmed", elapsed(active, now))
     }
 
     fun saveSet(active: JSONObject, index: Int, set: Int, weight: Double, reps: Int, now: WatchTime, variant: String? = null) {
@@ -38,12 +38,18 @@ internal object WatchWorkout {
         val log = JSONObject().put("exercise", equipment).put("group", exercise.getString("group"))
             .put("w", weight).put("r", reps)
         active.getJSONObject("sets").put("$index-$set", log)
+        active.put("lastConfirmed", elapsed(active, now))
     }
 
     fun finish(active: JSONObject, now: WatchTime): JSONObject {
         val result = JSONObject(active.toString())
-        result.put("end", active.getLong("start") + elapsed(active, now))
-        listOf("boot", "origin", "restUntil").forEach { result.remove(it) }
+        val duration = if (now.boot == active.getInt("boot") && now.elapsed >= active.getLong("origin")) {
+            elapsed(active, now)
+        } else {
+            active.optLong("lastConfirmed").coerceIn(0L, WearProtocol.HOUR)
+        }
+        result.put("end", active.getLong("start") + duration)
+        listOf("boot", "origin", "restUntil", "lastConfirmed").forEach { result.remove(it) }
         return WearProtocol.workout(result.getString("id"), result)
     }
 }

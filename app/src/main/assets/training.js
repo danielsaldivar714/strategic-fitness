@@ -160,12 +160,14 @@
     return result;
   }
 
-  function elapsed(active, now) {
+  function elapsed(active, now, clock = sampleClock()) {
     requireValue(isObject(active) && timestamp(active.start) && timestamp(now), 'Invalid session time.');
-    const clock = sampleClock();
     let value;
-    if (clock && active.bootId === clock.boot && Number.isSafeInteger(active.startElapsedMs)) {
-      value = clock.elapsed >= active.startElapsedMs ? clock.elapsed - active.startElapsedMs : HOUR;
+    if (clock && Number.isSafeInteger(active.startElapsedMs)) {
+      // The elapsed-realtime counter resets on reboot. A changed boot ID closes
+      // the old workout even if the device wall clock was reset at the same time.
+      value = clock.boot === active.bootId && clock.elapsed >= active.startElapsedMs
+        ? clock.elapsed - active.startElapsedMs : HOUR;
     } else {
       const lastObserved = Math.max(active.start, active.lastWallMs ?? active.start);
       value = now < lastObserved ? HOUR : now - active.start;
@@ -221,7 +223,12 @@
   function finish(active, now = Date.now()) {
     requireValue(!owns(active, 'end'), 'The workout has already ended.');
     const { startElapsedMs, bootId, lastElapsedMs, lastWallMs, ...session } = active;
-    return { ...session, end: active.start + elapsed(active, now), restEnd: 0 };
+    const clock = sampleClock();
+    const restarted = clock && Number.isSafeInteger(startElapsedMs) && bootId !== clock.boot;
+    // The exact shutdown time isn't available. Keep the duration confirmed by
+    // the last set or rest instead of counting an early reboot as a full hour.
+    const duration = restarted ? lastElapsedMs || 0 : elapsed(active, now, clock);
+    return { ...session, end: active.start + duration, restEnd: 0 };
   }
 
   function normalizeSession(raw, source = plans, completed = true) {

@@ -117,10 +117,10 @@
     const rec = advice();
     if (!selectedByUser || !routines.includes(selected)) selected = rec.plan;
     const exercises = state.plans[selected];
-    hero.append(el('p', selected === rec.plan ? 'Recommended session' : 'Selected session', 'kicker'),
+    hero.append(el('p', selected === rec.plan ? 'Recommended · ' + dateText(rec.date, {weekday: 'short', month: 'short', day: 'numeric'}) : 'Selected session', 'kicker'),
       el('h2', 'Workout ' + selected, 'hero-title'),
       el('p', exercises.length + ' exercises · ' + Training.estimateMinutes(exercises) + ' min planned · 60 min limit'));
-    hero.append(el('p', rec.reason, 'sub'));
+    hero.append(el('p', selected === rec.plan ? rec.reason : 'Scheduled next: Workout ' + rec.plan + ' on ' + dateText(rec.date) + '.', 'sub'));
     const actions = el('div', null, 'actions');
     actions.append(button('Start workout ' + selected, () => {
       persist({...state, active: Training.start(selected, state.plans)});
@@ -134,12 +134,14 @@
       persist({...state, days: Number(value)});
       selectedByUser = false;
       renderTraining();
+      $('train-content').querySelector('select').focus({preventScroll: true});
       notify('Schedule updated.');
     }));
     const week = el('ol', null, 'schedule-list');
     for (const entry of rec.week) {
       const li = el('li');
       li.append(el('strong', 'Workout ' + entry.plan), el('span', dateText(entry.date, {weekday: 'short', month: 'short', day: 'numeric'}), 'meta'));
+      li.append(el('span', entry.status === 'completed' ? 'Completed' : 'Planned', 'meta'));
       week.append(li);
     }
     schedule.append(week);
@@ -148,7 +150,7 @@
       selected = value;
       selectedByUser = true;
       renderTraining();
-      $('train-content').querySelector('label:last-of-type select')?.focus({preventScroll: true});
+      $('train-content').querySelectorAll('select')[1]?.focus({preventScroll: true});
     }));
     for (const move of exercises) preview.append(exerciseDetails(move));
   }
@@ -192,12 +194,12 @@
         Array.from({length: exercise.sets}, (_, j) => !active.sets[i + '-' + j]).some(Boolean));
       const tip = el('p', Training.progression(move, state.history), 'hint');
       detail.append(tip);
-      for (let j = 0; j < move.sets; j++) appendSet(detail, index, j, move, active.start);
+      for (let j = 0; j < move.sets; j++) appendSet(detail, index, j, move, active.start, tip);
       log.append(detail);
     });
     updateClock();
   }
-  function appendSet(detail, index, j, move, start) {
+  function appendSet(detail, index, j, move, start, tip) {
     const form = el('form');
     const box = el('fieldset');
     const key = index + '-' + j;
@@ -207,7 +209,7 @@
     let variant = saved?.exercise || move.name;
     const variants = [move.name, ...move.alternatives];
     if (variants.length > 1) {
-      box.append(select('Equipment / exercise', variants.map(v => [v, v]), variant, v => {variant = v;}));
+      box.append(select('Equipment / exercise', variants.map(v => [v, v]), variant, v => { variant = v; tip.textContent = Training.progression(move, state.history, v); }));
     }
     const row = el('div', null, 'set-row');
     function measure(label, type, value, minimum) {
@@ -216,6 +218,7 @@
       input.type = 'number';
       input.required = true;
       input.min = minimum;
+      input.max = type === 'decimal' ? '5000' : '200';
       input.step = type === 'decimal' ? 'any' : '1';
       input.inputMode = type;
       input.value = value ?? '';
@@ -305,7 +308,7 @@
       return;
     }
     const muscle = panel(content, 'Muscle groups');
-    muscle.append(el('p', 'Sets and training volume this week compared with last week.', 'sub'));
+    muscle.append(el('p', 'Sets and training volume by primary muscle group this week compared with last week.', 'sub'));
     const maxSets = Math.max(1, ...stats.groups.map(group => group.sets));
     for (const group of stats.groups) {
       const row = el('div', null, 'chart-row');
@@ -444,6 +447,7 @@
       const [label, unit] = wellnessUnits[metric];
       const recorded = data[time] && Number.isFinite(Date.parse(data[time])) ? localDay(data[time]) : null;
       box.append(el('p', label + ' · ' + number(value) + ' ' + unit + (recorded ? ' · ' + dateText(recorded) : '')));
+      if (metric === 'sleep' && data.sleepBasis) box.append(el('p', data.sleepBasis, 'meta'));
       if (recorded) readings[metric] = {value, date: recorded};
     }
     if (Object.keys(readings).length) {
@@ -480,7 +484,8 @@
     try {
       if (!state) return;
       const session = Training.normalizeSession({...((typeof payload === 'string') ? JSON.parse(payload) : payload), id}, state.plans, true);
-      if (!state.history.some(item => item.id === session.id)) {
+      const existing = state.history.find(item => item.id === session.id);
+      if (!existing || JSON.stringify(existing) !== JSON.stringify(session)) {
         const imported = {...state, history: [session], active: null, wellness: []};
         const next = FitnessStore.merge(state, imported);
         persist(next);
@@ -534,7 +539,7 @@
       planUpdateInstructions: 'Return the planUpdateTemplate as a JSON object, replacing its plans with the updated A, B, C and B2 routines. Keep field types and exercise instructions. Allow 5 min to warm up, 3 min to cool down, 45 seconds per set, 90 seconds between sets and 30 seconds between exercises. Each routine must fit within 60 minutes.',
       planUpdateTemplate: exchangePlan(state.plans)
     };
-    await FitnessStore.exportHistory(JSON.stringify(output, null, 2));
+    await FitnessStore.exportHistory(JSON.stringify(output));
     notify('Workout history exported.');
   }
   async function importPlan(text) {
@@ -595,6 +600,10 @@
     for (const name of routines) $('watch-plan').append(el('option', name));
     document.querySelectorAll('[data-page]').forEach(tab => tab.addEventListener('click', () => show(tab.dataset.page)));
     connect();
+    document.querySelector('.skip').addEventListener('click', event => {
+      event.preventDefault();
+      $('main').focus();
+    });
     refresh();
     if (window.NativeWatch) run(() => nativeCall('NativeWatch', 'refresh'));
     setInterval(() => {
@@ -616,5 +625,19 @@
     document.querySelectorAll('main > section, nav').forEach(section => { section.hidden = true; });
     $('boot-error').textContent = 'Unable to open your workout data. ' + (error.message || 'Close and reopen the app to retry.');
     $('boot-error').hidden = false;
+    if (window.FitnessStore?.hasLegacyRecovery?.()) {
+      $('recovery-tools').hidden = false;
+      $('legacy-recover').addEventListener('click', () => run(() => withDocument(async () => {
+        if (!await decide('Save original private records?', 'This readable recovery file can include workout history and health measurements. Anyone with access to the chosen location can read it.', 'Choose private location')) return;
+        await FitnessStore.exportLegacyRecovery();
+        $('legacy-continue').disabled = false;
+        notify('Original records saved and verified.');
+      })));
+      $('legacy-continue').addEventListener('click', () => run(async () => {
+        if (!await decide('Continue with encrypted storage?', 'Salvage valid records, then remove the earlier plaintext entries from this device. Keep the verified recovery file to repair any remaining records.', 'Continue')) return;
+        FitnessStore.continueAfterLegacyRecovery();
+        location.reload();
+      }));
+    }
   }
 })();

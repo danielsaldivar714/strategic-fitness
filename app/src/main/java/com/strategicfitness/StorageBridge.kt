@@ -52,8 +52,8 @@ class StorageBridge(private val activity: ComponentActivity, private val evaluat
     @Synchronized
     fun pick(op: String, payload: String, passphrase: String, requestId: Int): String {
         if (closed || pending != null || result != null) return failure("Finish the current file selection first.")
-        if (op !in setOf("backup", "restore", "history", "plan", "legacy") || requestId < 1 ||
-            payload.length > PortableBackup.MAX_STATE_BYTES || passphrase.length > 256) return failure("Invalid file request.")
+        if (op !in setOf("backup", "restore", "history", "plan", "legacy", "recovery") || requestId < 1 ||
+            payload.length > DocumentOutput.byteLimit(op) || passphrase.length > 256) return failure("Invalid file request.")
         if (op in setOf("backup", "restore") && passphrase.length < 12) return failure("Use at least 12 characters for the backup passphrase.")
         val request = Request(requestId, op, payload, passphrase.toCharArray())
         pending = request
@@ -63,6 +63,7 @@ class StorageBridge(private val activity: ComponentActivity, private val evaluat
                 when (op) {
                     "backup" -> createBackup.launch("strategic-fitness-backup-${System.currentTimeMillis()}.sfb")
                     "history" -> createHistory.launch("strategic-fitness-history.json")
+                    "recovery" -> createHistory.launch("strategic-fitness-prototype-recovery.json")
                     else -> open.launch(arrayOf("*/*"))
                 }
             } catch (_: Exception) {
@@ -117,14 +118,22 @@ class StorageBridge(private val activity: ComponentActivity, private val evaluat
 
     private fun transfer(request: Request, uri: Uri, password: CharArray): String {
         val resolver = activity.contentResolver
-        if (request.op == "backup" || request.op == "history") {
-            val bytes = request.payload.toByteArray(Charsets.UTF_8)
-            require(bytes.size in 1..PortableBackup.MAX_STATE_BYTES)
+        if (request.op in setOf("backup", "history", "recovery")) {
+            val bytes = DocumentOutput.encode(request.op, request.payload)
             val output = if (request.op == "backup") PortableBackup.encrypt(bytes, password) else bytes
             checkNotNull(resolver.openOutputStream(uri, "wt")).use { it.write(output) }
+            if (request.op == "recovery") {
+                // A successful return allows the user to retire the original plaintext keys.
+                // Verify the exact file bytes through the provider before enabling that action.
+                checkNotNull(resolver.openInputStream(uri)).use { DocumentOutput.verify(output, it) }
+            }
             return ""
         }
-        val limit = if (request.op == "restore") PortableBackup.maxFileBytes else PortableBackup.MAX_STATE_BYTES
+        val limit = when (request.op) {
+            "restore" -> PortableBackup.maxFileBytes
+            "legacy" -> DocumentOutput.byteLimit("recovery")
+            else -> PortableBackup.MAX_STATE_BYTES
+        }
         val bytes = checkNotNull(resolver.openInputStream(uri)).use { input ->
             val out = ByteArrayOutputStream()
             val buffer = ByteArray(16_384)
