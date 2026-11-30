@@ -25,6 +25,9 @@ android {
 
 dependencies {
     constraints {
+        implementation("com.google.guava:guava:33.7.2-android") {
+            because("Use the patched Android Guava release for Health Connect's transitive dependency")
+        }
         implementation("androidx.fragment:fragment:1.8.9") {
             because("The Wearable API brings an older Fragment version incompatible with activity results")
         }
