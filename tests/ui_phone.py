@@ -101,6 +101,7 @@ class PhoneUi(unittest.TestCase):
     def finish(self):
         self.button("Finish workout").click()
         self.page.get_by_role("dialog").get_by_role("button", name="Finish workout").click()
+        expect(self.page.locator("#notice")).to_have_text("Workout saved.")
 
     def test_log_reopen_rest_complete_and_analyze(self):
         self.page.get_by_label("Training days per week").select_option("2")
@@ -217,6 +218,7 @@ class PhoneUi(unittest.TestCase):
             self.page.get_by_role("dialog").get_by_role("button", name="Merge records" if accept else "Cancel").click()
             if not accept:
                 self.assertIsNone(self.snapshot())
+        expect(self.page.locator("#notice")).to_have_text("Backup merged.")
         self.assertEqual(self.snapshot()["wellness"], [{"date":"2024-01-02","protein":7}])
 
     def test_legacy_recovery_requires_export_before_cleanup(self):
