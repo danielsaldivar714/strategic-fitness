@@ -1,27 +1,111 @@
 name: Android APK
 on:
+  pull_request:
   push:
     branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
+concurrency:
+  group: android-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - name: Install build SDK
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0"'
+      - name: Run workout and migration tests
+        run: node --test tests/*.test.js
+      - name: Run browser UI tests
+        run: |
+          python -m venv "$RUNNER_TEMP/ui-venv"
+          "$RUNNER_TEMP/ui-venv/bin/pip" install playwright==1.56.0
+          "$RUNNER_TEMP/ui-venv/bin/playwright" install --with-deps chromium
+          "$RUNNER_TEMP/ui-venv/bin/python" -m unittest discover -s tests -p 'ui*.py' -v
+      - name: Compile release APKs and run JVM and lint checks
+        run: ./gradlew :app:assembleRelease :wear:assembleRelease :app:testDebugUnitTest :wear:testDebugUnitTest :app:lintDebug :wear:lintDebug
+      - name: Sign phone and watch APKs
+        env:
+          STABLE_KEY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && secrets.SF_KEYSTORE_BASE64 || '' }}
+          SF_STORE_PASSWORD: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && secrets.SF_STORE_PASSWORD || '' }}
+          SF_KEY_ALIAS: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && secrets.SF_KEY_ALIAS || 'strategicfitness' }}
+          SF_KEY_PASSWORD: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && secrets.SF_KEY_PASSWORD || '' }}
+        run: |
+          umask 077
+          export SF_KEYSTORE="$RUNNER_TEMP/fitness-signing.p12"
+          trap 'rm -f "$SF_KEYSTORE"' EXIT
+          if [[ -n "$STABLE_KEY" ]]; then
+            printf '%s' "$STABLE_KEY" | base64 --decode > "$SF_KEYSTORE"
+          else
+            if [[ -n "$SF_STORE_PASSWORD" || -n "$SF_KEY_PASSWORD" ]]; then
+              echo "Complete the private signing configuration before building an update."
+              exit 1
+            fi
+            export SF_STORE_PASSWORD="$(openssl rand -hex 32)"
+            keytool -genkeypair -noprompt -storetype PKCS12 -keyalg RSA -keysize 3072 -validity 10000 \
+              -keystore "$SF_KEYSTORE" -storepass:env SF_STORE_PASSWORD -keypass:env SF_STORE_PASSWORD \
+              -alias "$SF_KEY_ALIAS" -dname 'CN=Strategic Fitness review build'
+            echo "This APK pair uses a per-run review certificate." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          ./scripts/package-apks.sh "$RUNNER_TEMP/packages"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          gradle-version: '8.9'
-      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-      - run: gradle :app:assembleDebug :app:testDebugUnitTest --stacktrace
-      - uses: actions/upload-artifact@v4
+          name: strategic-fitness-apks
+          path: |
+            ${{ runner.temp }}/packages/*.apk
+            ${{ runner.temp }}/packages/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  device-tests:
+    name: Instrumentation (${{ matrix.module }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {module: app, api: 35, target: google_apis, profile: pixel_2}
+          - {module: wear, api: 33, target: android-wear, profile: wearos_small_round}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          name: strategic-fitness-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - name: Install build SDK
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0"'
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          profile: ${{ matrix.profile }}
+          disable-animations: true
+          script: ./gradlew :${{ matrix.module }}:connectedDebugAndroidTest
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: instrumentation-${{ matrix.module }}
+          path: ${{ matrix.module }}/build/reports/androidTests/connected/
           retention-days: 7

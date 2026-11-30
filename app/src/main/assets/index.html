@@ -1,21 +1,92 @@
-<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#101820;color:#eee;font:16px system-ui;padding:16px}button,input,select,textarea{font:inherit;padding:10px;margin:4px;background:#263746;color:white;border:1px solid #60798a;border-radius:8px}section{padding:12px;margin:10px 0;background:#192733;border-radius:12px}input{width:65px}textarea{width:90%;height:100px}button{min-height:44px}small{color:#b5c7d4}</style></head><body><h1>Strategic Fitness</h1><p>Offline • 60-minute cap • Legs and traps</p><select id="plan"><option>A</option><option>B</option><option>C</option><option>B2</option></select><button onclick="recommend()">Recommend session</button><button onclick="start()">Start / resume</button><h2 id="clock">60:00</h2><button onclick="rest()">Rest 90s</button><span id="rest"></span><main id="list"></main><button onclick="finish()">Save session</button><h2>Recovery & Samsung Health</h2><button onclick="NativeHealth.connect()">Authorize Health Connect</button><button onclick="NativeHealth.sync()">Refresh health data</button><button onclick="sendHealth()">Export last workout to Health Connect</button><pre id="health" style="white-space:pre-wrap"></pre><section><h3>Daily wellness log</h3><label>Sleep hours <input id="sleep" type="number" step=".1"></label><label>Fatigue (1–5) <input id="fatigue" type="number" min="1" max="5"></label><label>Weight lb <input id="bodyweight" type="number"></label><label>Protein g <input id="protein" type="number"></label><label>Calories <input id="calories" type="number"></label><button onclick="wellness()">Save daily log</button><p id="welltip"></p></section><h2>History & progression</h2><div id="history"></div><button onclick="exportData()">Export backup / ChatGPT review</button><button onclick="restore()">Restore backup</button><textarea id="transfer" placeholder="Backup JSON"></textarea><script>
-const base=[['Single-leg leg press',3,'6–8','Keep hips supported; lower under control; train both legs.','Bilateral leg press; hack squat'],['Leg extension',2,'8–10','Align knee with pivot; extend smoothly.','Cable knee extension'],['Leg curl',2,'8–12','Align knee with pivot; avoid lifting hips.','Lying leg curl'],['Calf raise',2,'10–15','Lower heels slowly; rise fully.','Leg press calf raise']];
-const chest=['Chest press',3,'6–10','Handles at chest level; press without locking elbows.','Cable chest press'], shoulder=['Shoulder press',2,'8–12','Keep back supported; press overhead without arching.','Cable shoulder press'],tri=['Triceps pushdown',2,'10–12','Keep elbows close; extend forearms.','Cable overhead extension'],shrug=['Cable shrug',2,'10–15','Raise shoulders straight up; lower slowly.','Machine shrug'],lat=['Lat pulldown',3,'8–12','Pull toward upper chest; avoid swinging.','Assisted pull-up'],row=['Seated row',3,'8–12','Pull elbows back; keep torso stable.','Chest-supported machine row'],curl=['Cable curl',2,'10–12','Keep elbows still; lower slowly.','Machine preacher curl'],face=['Face pull',2,'12–15','Pull rope toward face; use light resistance.','Reverse pec deck'];
-let wellnessLogs=JSON.parse(localStorage.getItem('wellness')||'[]');
-const plans={A:[...base,chest,shoulder,tri,shrug],B:[...base,lat,row,curl,face],C:[...base,chest,[...lat.slice(0,1),2,...lat.slice(2)],[...row.slice(0,1),2,...row.slice(2)],shrug],B2:[...base,[chest[0],2,...chest.slice(2)],lat,row,shrug]};
-let history=JSON.parse(localStorage.getItem('history')||'[]'), active=JSON.parse(localStorage.getItem('active')||'null'), restEnd=0;
-function persist(){localStorage.setItem('active',JSON.stringify(active))}
-function recommend(){const now=new Date();now.setHours(0,0,0,0);now.setDate(now.getDate()-(now.getDay()+6)%7);const sessions=history.filter(h=>h.start>=+now);const n=sessions.length;document.getElementById('plan').value=n===0?'A':n===1?(confirm('Can you confidently train a third time this week?')?'B':'B2'):'C';} 
-function start(){if(active&&!confirm('Resume existing session?')){active=null}if(!active)active={plan:document.getElementById('plan').value,start:Date.now(),sets:{}};persist();render()}
-function render(){if(!active)return;document.getElementById('plan').value=active.plan;const list=document.getElementById('list');list.replaceChildren();plans[active.plan].forEach((e,i)=>{const s=document.createElement('section');const h=document.createElement('h3');h.textContent=e[0]+' • '+e[1]+' × '+e[2];s.append(h);const previous=history.slice().reverse().find(h=>Object.values(h.sets).some(s=>s.exercise===e[0]));if(previous){const sets=Object.values(previous.sets).filter(s=>s.exercise===e[0]);const tip=document.createElement('small');const max=Number(e[2].split('–').pop());tip.textContent='Last: '+sets.map(s=>s.w+' lb × '+s.r).join(', ')+(sets.length>=e[1]&&sets.every(s=>s.r>=max)?' • Consider smallest weight increase if form and recovery are good.':' • Aim to improve repetitions with good form.');s.append(tip)}const d=document.createElement('p');d.textContent=e[3]+' Alternatives: '+e[4];s.append(d);for(let j=0;j<e[1];j++){const k=i+'-'+j;const line=document.createElement('div');const w=document.createElement('input'),r=document.createElement('input'),b=document.createElement('button');w.type=r.type='number';w.placeholder='lb';r.placeholder='reps';w.value=active.sets[k]?.w||'';r.value=active.sets[k]?.r||'';b.textContent=active.sets[k]?'Saved':'Set '+(j+1);b.onclick=()=>{if(w.value===''||+w.value<0||+r.value<=0)return;active.sets[k]={exercise:e[0],w:+w.value,r:+r.value};persist();b.textContent='Saved'};line.append(w,r,b);s.append(line)}list.append(s)})}
-function rest(){restEnd=Date.now()+90000}
-setInterval(()=>{if(active){let t=Math.max(0,3600-Math.floor((Date.now()-active.start)/1000));document.getElementById('clock').textContent=t?Math.floor(t/60)+':'+String(t%60).padStart(2,'0'):'Time limit reached — finish safely'}document.getElementById('rest').textContent=restEnd?Math.max(0,Math.ceil((restEnd-Date.now())/1000))+'s':''},500);
-function finish(){if(!active)return;history.push({...active,end:Date.now()});localStorage.setItem('history',JSON.stringify(history));active=null;persist();document.getElementById('list').replaceChildren();showHistory()}
-function showHistory(){const el=document.getElementById('history');el.replaceChildren();history.slice().reverse().forEach(h=>{let p=document.createElement('p');p.textContent=new Date(h.start).toLocaleDateString()+' • '+h.plan+' • '+Object.keys(h.sets).length+' sets';el.append(p)});let best={};history.forEach(h=>Object.values(h.sets).forEach(s=>{best[s.exercise]=Math.max(best[s.exercise]||0,s.w)}));Object.entries(best).forEach(([n,w])=>{let p=document.createElement('p');p.textContent=n+': heaviest logged '+w+' lb';el.append(p)})}
-window.healthResult=function(s){document.getElementById('health').textContent=s;try{let x=JSON.parse(s);if(typeof x.sleepHoursLatestSession==='number')document.getElementById('sleep').value=x.sleepHoursLatestSession.toFixed(1);if(typeof x.weightKg==='number')document.getElementById('bodyweight').value=(x.weightKg*2.20462).toFixed(1)}catch(e){}};
-function sendHealth(){let h=history.at(-1);if(h&&confirm('Share last session with Health Connect?'))NativeHealth.writeSession(h.start,h.end)}
-function wellness(){let x={date:new Date().toISOString(),sleep:+document.getElementById('sleep').value,fatigue:+document.getElementById('fatigue').value,weight:+document.getElementById('bodyweight').value,protein:+document.getElementById('protein').value,calories:+document.getElementById('calories').value};if(x.fatigue<1||x.fatigue>5||x.sleep<0||x.sleep>24)return;wellnessLogs.push(x);localStorage.setItem('wellness',JSON.stringify(wellnessLogs));document.getElementById('welltip').textContent=x.sleep<6||x.fatigue>=4?'Consider lighter training or additional recovery; do not train through unusual symptoms.':'Use your normal plan if recovered.'}
-function exportData(){document.getElementById('transfer').value=JSON.stringify({version:1,history,wellness:wellnessLogs,plans})}
-function restore(){try{let x=JSON.parse(document.getElementById('transfer').value);if(x.version!==1||!Array.isArray(x.history)||!x.history.every(h=>plans[h.plan]&&Number.isFinite(h.start)&&h.sets&&Object.values(h.sets).every(s=>typeof s.exercise==='string'&&Number.isFinite(s.w)&&Number.isFinite(s.r))))throw Error();if(confirm('Replace local history?')){history=x.history;if(Array.isArray(x.wellness)){wellnessLogs=x.wellness;localStorage.setItem('wellness',JSON.stringify(wellnessLogs))}localStorage.setItem('history',JSON.stringify(history));showHistory()}}catch(e){alert('Invalid backup')}}
-showHistory();render();
-</script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'">
+  <title>Strategic Fitness</title>
+  <link rel="stylesheet" href="app.css">
+  <script defer src="training.js"></script>
+  <script defer src="storage.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast"><div class="wrap brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>Strategic Fitness</div></header>
+  <main id="main" class="wrap" tabindex="-1">
+    <section id="page-train" aria-labelledby="title-train">
+      <header class="page-head"><p class="date" id="today"></p><h1 id="title-train">Training</h1></header>
+      <div id="train-content"></div>
+    </section>
+    <section id="page-insights" hidden aria-labelledby="title-insights">
+      <header class="page-head"><h1 id="title-insights">Insights</h1></header>
+      <div id="insights-content"></div>
+    </section>
+    <section id="page-recovery" hidden aria-labelledby="title-recovery">
+      <header class="page-head"><h1 id="title-recovery">Recovery</h1></header>
+      <section class="panel">
+        <h2>Daily check-in</h2>
+        <p class="sub">Record the measures you track. Blank fields stay empty.</p>
+        <form id="wellness-form">
+          <label>Date <input id="well-date" type="date" required></label>
+          <div class="fields">
+            <label>Sleep (hours)<input name="sleep" type="number" inputmode="decimal" min="0" max="24" step="any"></label>
+            <label>Fatigue<select name="fatigue"><option value="">Unrecorded</option><option value="1">1 · Very low</option><option value="2">2 · Low</option><option value="3">3 · Moderate</option><option value="4">4 · High</option><option value="5">5 · Very high</option></select></label>
+            <label>Body weight (lb)<input name="weight" type="number" inputmode="decimal" min="0.1" max="1500" step="any"></label>
+            <label>Body fat (%)<input name="bodyFat" type="number" inputmode="decimal" min="0" max="100" step="any"></label>
+            <label>Protein (g)<input name="protein" type="number" inputmode="decimal" min="0" max="1000" step="any"></label>
+            <label>Energy (kcal)<input name="calories" type="number" inputmode="decimal" min="0" max="30000" step="any"></label>
+            <label>Resting pulse (bpm)<input name="restingBpm" type="number" inputmode="numeric" min="20" max="250" step="1"></label>
+          </div>
+          <button type="submit" class="primary">Save check-in</button>
+        </form>
+      </section>
+      <section class="panel"><h2>Health Connect</h2>
+        <p class="sub">To use Samsung Health data, allow sharing in Samsung Health → Settings → Health Connect.</p>
+        <div class="actions"><button id="health-connect">Review permissions</button><button id="health-refresh">Read latest metrics</button><button id="health-settings">Open settings</button></div>
+        <div id="health-results" role="status"></div>
+        <button id="health-use" hidden>Use readings in check-in</button>
+        <button id="health-export">Share latest workout</button>
+      </section>
+      <section class="panel"><h2>Check-in history</h2><div id="well-history"></div></section>
+    </section>
+    <section id="page-data" hidden aria-labelledby="title-data">
+      <header class="page-head"><h1 id="title-data">Data &amp; devices</h1></header>
+      <section class="panel"><h2>Encrypted backup</h2>
+        <p class="sub">Save to Files or a storage provider you choose. Open the file on another phone to merge workouts and check-ins. Keep the passphrase to restore it.</p>
+        <label>Backup passphrase (12+ characters)<input id="backup-password" type="password" minlength="12" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+        <div class="actions"><button id="backup-create" class="primary">Save backup file</button><button id="backup-open">Merge backup file</button></div>
+        <details><summary>Earlier app backups</summary><p class="sub">Choose a version 1 JSON backup to preview and merge it.</p><button id="legacy-open">Open legacy backup</button></details>
+      </section>
+      <section class="panel"><h2>ChatGPT plan exchange</h2>
+        <p class="sub">Export your completed workouts and exercise plans as a readable JSON file. Choose what you share. Import an updated plan between sessions.</p>
+        <button id="history-export">Export workout history</button>
+        <button id="plan-open">Open updated plan file</button>
+        <details><summary>Paste a plan update</summary><label>Plan JSON<textarea id="plan-json" rows="5" autocomplete="off" spellcheck="false"></textarea></label><button id="plan-paste">Preview plan update</button></details>
+      </section>
+      <section class="panel"><h2>Galaxy Watch</h2><p class="sub">Install the companion on your paired Wear OS watch. Send a routine to train offline, then receive completed workouts here.</p>
+        <label>Routine to send<select id="watch-plan"></select></label>
+        <div class="actions"><button id="watch-send">Send plan to watch</button><button id="watch-receive">Receive watch workouts</button></div>
+        <p id="watch-status" class="sub" role="status"></p>
+      </section>
+    </section>
+    <p id="boot-error" role="alert" hidden></p>
+    <div class="panel" id="recovery-tools" hidden><h2>Recover earlier records</h2>
+      <p class="sub">Some earlier records could not be converted. Save a private copy of the original records before continuing.</p>
+      <button id="legacy-recover">Save original records</button>
+      <button id="legacy-continue" disabled>Continue after saving original</button>
+    </div>
+  </main>
+  <nav aria-label="Main navigation"><div class="wrap tabs">
+    <button data-page="train" aria-current="page"><i aria-hidden="true" class="tab-icon train-icon"></i>Training</button>
+    <button data-page="insights"><i aria-hidden="true" class="tab-icon insights-icon"></i>Insights</button>
+    <button data-page="recovery"><i aria-hidden="true" class="tab-icon recovery-icon"></i>Recovery</button>
+    <button data-page="data"><i aria-hidden="true" class="tab-icon data-icon"></i>Data</button>
+  </div></nav>
+  <div id="notice" role="status" aria-live="polite" aria-atomic="true"></div>
+  <dialog id="decision" aria-labelledby="decision-title" aria-describedby="decision-body">
+    <h2 id="decision-title"></h2><p id="decision-body"></p><form method="dialog" class="actions"><button value="cancel" autofocus>Cancel</button><button class="primary" id="decision-ok" value="accept">Confirm</button></form>
+  </dialog>
+</body>
+</html>
